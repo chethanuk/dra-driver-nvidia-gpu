@@ -88,3 +88,36 @@ bats::on_failure() {
 
   kubectl delete --ignore-not-found -f "${_specpath}"
 }
+
+# bats test_tags=fastfeedback,gpu-sharing,consumable-shares
+@test "GPUs: ConsumableShares — non-memory capacities are pinned to a zero request" {
+  # Count capacities other than memory and shares that lack a zero-only
+  # requestPolicy, and the capacities that do have one. Quantities are
+  # serialized as strings in the ResourceSlice JSON.
+  local _jq='[.items[] | select(.spec.driver == "gpu.nvidia.com") | .spec.devices[].capacity // {}
+    | to_entries[] | select(.key != "memory" and .key != "shares")]'
+  run bash -c "kubectl get resourceslices -o json | jq '${_jq} | length'"
+  assert_success
+  [ "${output}" -gt 0 ]
+
+  run bash -c "kubectl get resourceslices -o json | jq '${_jq}
+    | map(select(.value.requestPolicy.default != \"0\" or .value.requestPolicy.validValues != [\"0\"])) | length'"
+  assert_success
+  assert_output "0"
+}
+
+# bats test_tags=fastfeedback,gpu-sharing,consumable-shares
+@test "GPUs: ConsumableShares — multiprocessors request is not allocated" {
+  local _specpath="tests/bats/specs/gpu-consumable-shares-sm-request.yaml"
+
+  kubectl apply -f "${_specpath}"
+  # A non-zero amount of a pinned capacity is invalid, so the claim must not allocate.
+  run kubectl wait --for=condition=READY pods "pod-share-sm-request" --timeout=15s
+  [ "$status" -ne 0 ]
+
+  run kubectl get resourceclaim "claim-share-sm-request" -o jsonpath='{.status.allocation}'
+  assert_success
+  assert_output ""
+
+  kubectl delete --ignore-not-found -f "${_specpath}"
+}
