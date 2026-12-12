@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 
@@ -44,6 +45,8 @@ func applyConsumableShares(dev *resourceapi.Device, config *Config) {
 	sharesOption := strings.TrimSpace(config.flags.consumableShares)
 
 	dev.AllowMultipleAllocations = new(true)
+	// Copy: callers may pass a stored map such as GpuInfo.maxCapacities.
+	dev.Capacity = maps.Clone(dev.Capacity)
 
 	if dev.Capacity == nil {
 		dev.Capacity = make(map[resourceapi.QualifiedName]resourceapi.DeviceCapacity)

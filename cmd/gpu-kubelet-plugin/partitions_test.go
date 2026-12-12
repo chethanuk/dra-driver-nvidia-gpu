@@ -23,8 +23,12 @@ import (
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 	"github.com/stretchr/testify/require"
 	resourceapi "k8s.io/api/resource/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/dynamic-resource-allocation/deviceattribute"
 	"k8s.io/utils/ptr"
+
+	"sigs.k8s.io/dra-driver-nvidia-gpu/pkg/featuregates"
 )
 
 // newPartTestGpu adds the fields the partition paths read to the shared
@@ -226,6 +230,45 @@ func TestPartAllocatableDeviceGetDevice(t *testing.T) {
 		t.Run("panics for "+tc.name, func(t *testing.T) {
 			require.PanicsWithValue(t, tc.panics,
 				func() { tc.device.PartGetDevice(nil) })
+		})
+	}
+}
+
+// Publishing the full GPU with consumable shares enabled must not change the
+// GPU's stored capacities, or the next publish advertises different counters.
+func TestPartGetDeviceConsumableSharesRepublishIsStable(t *testing.T) {
+	for _, sharesOption := range []string{"4", "unlimited", "memory"} {
+		t.Run(sharesOption, func(t *testing.T) {
+			require.NoError(t, featuregates.FeatureGates().SetFromMap(map[string]bool{
+				string(featuregates.ConsumableShares): true,
+			}))
+			t.Cleanup(func() {
+				require.NoError(t, featuregates.FeatureGates().SetFromMap(map[string]bool{
+					string(featuregates.ConsumableShares): false,
+				}))
+			})
+			config := &Config{flags: &Flags{consumableShares: sharesOption}}
+			gpu := newPartTestGpu(PartCapacityMap{
+				"memory":          {Value: resource.MustParse("80Gi")},
+				"multiprocessors": intcap(98),
+			}, 8)
+			stored := PartCapacityMap{}
+			for k, v := range gpu.maxCapacities {
+				stored[k] = *v.DeepCopy()
+			}
+			device := &AllocatableDevice{Gpu: gpu}
+
+			first := device.PartGetDevice(config)
+			firstCounters := gpu.PartSharedCounterSets()
+			second := device.PartGetDevice(config)
+			secondCounters := gpu.PartSharedCounterSets()
+
+			require.True(t, apiequality.Semantic.DeepEqual(firstCounters, secondCounters),
+				"counter sets differ: first %v, second %v", firstCounters, secondCounters)
+			require.True(t, apiequality.Semantic.DeepEqual(first.ConsumesCounters, second.ConsumesCounters),
+				"consumed counters differ: first %v, second %v", first.ConsumesCounters, second.ConsumesCounters)
+			require.True(t, apiequality.Semantic.DeepEqual(stored, gpu.maxCapacities),
+				"stored capacities changed: before %v, after %v", stored, gpu.maxCapacities)
 		})
 	}
 }
